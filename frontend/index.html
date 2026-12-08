@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Chat</title>
+<style>
+:root { color-scheme: light; font: 16px system-ui, sans-serif; color: #202b26; background: #e9eee8; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+main { width: 100%; height: min(810px, calc(100dvh - 48px)); background: #fcfdfb; border: 1px solid #ced8cd; border-radius: 20px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 18px 60px #213e2318; }
+header { padding: 24px; border-bottom: 1px solid #dce4db; display: flex; align-items: end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 1.5rem; margin: 0 0 5px; }
+p { margin: 0; }
+#description { color: #4b6054; font-size: .9rem; }
+.controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+select, textarea, button { font: inherit; }
+select, button { padding: 9px 12px; border: 1px solid #bdccbf; border-radius: 9px; background: #fff; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: wait; opacity: .6; }
+#messages { flex: 1; min-height: 0; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.message { max-width: 86%; width: fit-content; background: #edf2eb; border-radius: 13px; padding: 11px 15px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.message strong { display: block; font-size: .78rem; margin-bottom: 4px; }
+.user { align-self: end; background: #23543e; color: #fff; }
+.error { background: #fbece7; color: #832f21; }
+form { border-top: 1px solid #dce4db; padding: 16px 24px; display: flex; gap: 10px; align-items: end; }
+textarea { flex: 1; min-width: 0; padding: 11px; border: 1px solid #bdccbf; border-radius: 10px; resize: vertical; max-height: 122px; color: inherit; background: #fff; }
+form button { background: #23543e; color: #fff; border-color: #23543e; padding: 12px 18px; }
+
+.workspace { width: min(100%, 1180px); display: grid; grid-template-columns: minmax(255px, 340px) minmax(0, 1fr); gap: 16px; }
+aside { min-width: 0; max-height: min(810px, calc(100dvh - 48px)); overflow: auto; padding: 20px; background: #fcfdfb; border: 1px solid #ced8cd; border-radius: 20px; }
+aside h2 { font-size: 1.1rem; margin: 0 0 14px; }
+aside h3 { font-size: .9rem; margin: 18px 0 4px; }
+aside p { font-size: .82rem; color: #4b6054; }
+#profiles { max-width: 100%; }
+#profile-form { padding: 0; border: 0; margin-top: 8px; gap: 6px; }
+#profile-form input { min-width: 0; flex: 1; font: inherit; padding: 8px; border: 1px solid #bdccbf; border-radius: 9px; }
+#profile-form button { padding: 8px 10px; }
+pre { margin: 6px 0 0; padding: 9px; background: #edf2eb; border-radius: 8px; font: .8rem/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#state-status { margin-top: 12px; }
+@media (max-width: 740px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  aside { max-height: 280px; }
+  main { height: 78dvh; }
+}
+@media (max-width: 540px) {
+  body { padding: 0; }
+  main { height: 78dvh; border: 0; border-radius: 0; }
+  header, #messages, form { padding: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="workspace">
+<aside aria-labelledby="inspector-title">
+  <h2 id="inspector-title">State inspector</h2>
+  <label for="profiles">Local user</label>
+  <select id="profiles"></select>
+  <form id="profile-form">
+    <input id="profile-name" aria-label="New user name" placeholder="New user name" maxlength="40" required>
+    <button>Add user</button>
+  </form>
+  <p id="state-status" role="status"></p>
+  <h3>Session state</h3>
+  <p>Current chat only, including the café cart.</p>
+  <pre id="session-state">null</pre>
+  <h3>User state</h3>
+  <p>Shared across this user's chats with the selected agent, including saved preferences.</p>
+  <pre id="user-state">null</pre>
+  <h3>App state</h3>
+  <p>Shared by all users of the selected agent.</p>
+  <pre id="app-state">null</pre>
+  <h3>Latest request</h3>
+  <pre id="last-request">null</pre>
+</aside>
+<main>
+  <header>
+    <div><h1>Agent Chat</h1><p id="description"></p></div>
+    <div class="controls">
+      <label for="agent">Agent</label>
+      <select id="agent"><option value="cafe">Café Agent</option><option value="state">State Agent</option></select>
+      <button type="button" id="reset">New chat</button>
+    </div>
+  </header>
+  <section id="messages" role="log" aria-label="Conversation"></section>
+  <form id="chat">
+    <textarea id="text" rows="1" maxlength="8000" aria-label="Message" required></textarea>
+    <button id="send">Send</button>
+  </form>
+</main>
+</div>
+<script>
+const agent = document.getElementById("agent");
+const messages = document.getElementById("messages");
+const text = document.getElementById("text");
+const send = document.getElementById("send");
+const reset = document.getElementById("reset");
+const chat = document.getElementById("chat");
+const profileSelect = document.getElementById("profiles");
+const profileName = document.getElementById("profile-name");
+const stateStatus = document.getElementById("state-status");
+const profilesKey = "agent-chat-profiles";
+const profiles = JSON.parse(localStorage.getItem(profilesKey) || "null") ||
+  [{ id: crypto.randomUUID(), name: "Guest" }];
+const chats = new Map();
+
+function renderProfiles(selected) {
+  profileSelect.replaceChildren(...profiles.map(profile => new Option(profile.name, profile.id)));
+  profileSelect.value = selected;
+  localStorage.setItem(profilesKey, JSON.stringify(profiles));
+}
+const agents = {
+  cafe: { name: "Café Agent", description: "Menu, specials, and orders", prompt: "Ask about the café menu…" },
+  state: { name: "State Agent", description: "Student and course details", prompt: "Ask about your student or course details…" }
+};
+const newChat = () => ({
+  id: null, messages: [], pending: false, draft: "", state: {}, request: null,
+  inspection: 0, status: ""
+});
+
+function chatKey() {
+  return profileSelect.value + "/" + agent.value;
+}
+
+function currentChat() {
+  const key = chatKey();
+  if (!chats.has(key)) chats.set(key, newChat());
+  return chats.get(key);
+}
+
+function renderInspector() {
+  const current = currentChat();
+  for (const scope of ["session", "user", "app"]) {
+    document.getElementById(scope + "-state").textContent =
+      JSON.stringify(current.state[scope] ?? null, null, 2);
+  }
+  document.getElementById("last-request").textContent = JSON.stringify(current.request, null, 2);
+  stateStatus.textContent = current.status;
+}
+
+async function refreshState(current, selected, userId) {
+  const inspection = ++current.inspection;
+  const query = new URLSearchParams({ agent: selected, user_id: userId });
+  if (current.id) query.set("session_id", current.id);
+  current.status = "Loading state…";
+  if (current === currentChat()) renderInspector();
+  try {
+    const response = await fetch("/api/state?" + query);
+    const data = await response.json();
+    if (response.status === 404 && data.detail === "Not Found") {
+      throw new Error("This server is running an older version. Restart it to load the state inspector.");
+    }
+    if (!response.ok) throw new Error(data.detail || "Could not load state.");
+    if (inspection !== current.inspection) return;
+    current.state = data;
+    current.status = current.id ? "" : "Send a message to start a session.";
+  } catch (error) {
+    if (inspection !== current.inspection) return;
+    current.state = {};
+    current.status = error.message;
+  }
+  if (current === currentChat()) renderInspector();
+}
+
+function selectChat() {
+  const current = currentChat();
+  text.value = current.draft;
+  render();
+  refreshState(current, agent.value, profileSelect.value);
+}
+
+function render() {
+  const info = agents[agent.value];
+  const current = currentChat();
+  renderInspector();
+  document.getElementById("description").textContent = info.description;
+  text.placeholder = info.prompt;
+  send.disabled = current.pending;
+  reset.disabled = current.pending;
+  messages.replaceChildren();
+  for (const item of current.messages) {
+    const bubble = document.createElement("p");
+    bubble.className = "message " + item.kind;
+    const label = document.createElement("strong");
+    label.textContent = item.kind === "user" ? "You" : info.name;
+    bubble.append(label, document.createTextNode(item.text));
+    messages.append(bubble);
+  }
+  if (current.pending) {
+    const status = document.createElement("p");
+    status.textContent = info.name + " is replying…";
+    messages.append(status);
+  }
+  messages.scrollTop = messages.scrollHeight;
+}
+
+agent.addEventListener("change", selectChat);
+profileSelect.addEventListener("change", selectChat);
+document.getElementById("profile-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const name = profileName.value.trim();
+  if (!name) return;
+  const profile = { id: crypto.randomUUID(), name };
+  profiles.push(profile);
+  renderProfiles(profile.id);
+  profileName.value = "";
+  selectChat();
+});
+text.addEventListener("input", () => { currentChat().draft = text.value; });
+reset.addEventListener("click", () => {
+  chats.set(chatKey(), newChat());
+  selectChat();
+  text.focus();
+});
+text.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    chat.requestSubmit();
+  }
+});
+chat.addEventListener("submit", async event => {
+  event.preventDefault();
+  const selected = agent.value;
+  const userId = profileSelect.value;
+  const current = currentChat();
+  const message = text.value.trim();
+  if (!message || current.pending) return;
+  current.pending = true;
+  current.request = { agent: selected, user_id: userId, session_id: current.id, text: message };
+  current.messages.push({ kind: "user", text: message });
+  current.draft = "";
+  text.value = "";
+  render();
+  try {
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(current.request)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The message could not be sent.");
+    current.id = data.session_id;
+    current.messages.push({ kind: "agent", text: data.reply });
+  } catch (error) {
+    current.messages.push({ kind: "error", text: error.message });
+  } finally {
+    current.pending = false;
+    if (current === currentChat()) render();
+    refreshState(current, selected, userId);
+  }
+});
+renderProfiles(profiles[0].id);
+selectChat();
+</script>
+</body>
+</html>
